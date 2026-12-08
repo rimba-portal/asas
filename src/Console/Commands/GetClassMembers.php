@@ -87,7 +87,7 @@ class GetClassMembers extends Command
             }
 
             $interfaces = $reflectionClass->getInterfaceNames();
-            if (! empty($interfaces)) {
+            if ($interfaces !== []) {
                 $formattedInterfaces = array_map(fn (string $i): string => sprintf('`%s`', $i), $interfaces);
                 $md .= '- **Implements:** '.implode(",  \n", $formattedInterfaces)."  \n";
             }
@@ -111,7 +111,7 @@ class GetClassMembers extends Command
 
             // Compact Line-by-Line Properties List
             // $md .= "\n### ⚙️ Properties\n";
-            if (empty($properties)) {
+            if ($properties === []) {
                 // $md .= "*No defined properties.*\n";
             } else {
                 foreach ($properties as $property) {
@@ -149,17 +149,13 @@ class GetClassMembers extends Command
         }
 
         if ($type instanceof ReflectionUnionType) {
-            $types = array_map(function (ReflectionIntersectionType|ReflectionNamedType $t) {
-                return method_exists($t, 'getName') ? $t->getName() : (string) $t;
-            }, $type->getTypes());
+            $types = array_map(fn (ReflectionIntersectionType|ReflectionNamedType $t) => method_exists($t, 'getName') ? $t->getName() : (string) $t, $type->getTypes());
 
             return implode('|', $types);
         }
 
         if ($type instanceof ReflectionIntersectionType) {
-            $types = array_map(function (\ReflectionType $t) {
-                return method_exists($t, 'getName') ? $t->getName() : (string) $t;
-            }, $type->getTypes());
+            $types = array_map(fn (\ReflectionType $t) => method_exists($t, 'getName') ? $t->getName() : (string) $t, $type->getTypes());
 
             return implode('&', $types);
         }

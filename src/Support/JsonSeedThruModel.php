@@ -170,11 +170,7 @@ class JsonSeedThruModel extends Seeder
             $attributes
         );
 
-        $uniqueBy = $this->guessUnique(
-            $model,
-            $attributes
-
-        );
+        $uniqueBy = static::guessUnique($model, $attributes);
 
         /*
     |--------------------------------------------------------------------------
@@ -318,7 +314,7 @@ class JsonSeedThruModel extends Seeder
 
             try {
                 $record = $this->seedRow(
-                    get_class($relatedModel),
+                    $relatedModel::class,
                     array_merge($attributes, $nestedRelations)
                 );
             } catch (Throwable $exception) {
