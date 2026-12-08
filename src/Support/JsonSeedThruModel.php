@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Rimba\Base\Support;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -18,6 +19,8 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Rimba\Base\Contracts\AfterJsonSeed;
 use Rimba\Base\Services\GetModelInfo;
+use RuntimeException;
+use Throwable;
 
 class JsonSeedThruModel extends Seeder
 {
@@ -46,92 +49,101 @@ class JsonSeedThruModel extends Seeder
             return;
         }
 
-        foreach (File::files($directoryPath) as $file) {
+        $files = File::files($directoryPath);
+        usort($files, fn ($left, $right): int => strcmp($left->getFilename(), $right->getFilename()));
 
+        foreach ($files as $file) {
             if ($file->getExtension() !== 'json') {
                 continue;
             }
 
-            $json = json_decode(
-                File::get($file->getRealPath()),
-                true
-            );
-
-            if (
-                empty($json) ||
-                ! is_array($json)
-            ) {
-                $this->command?->warn(
-                    "Invalid JSON: {$file->getFilename()}"
-                );
-
-                continue;
-            }
-
-            foreach ($json as $tableName => $rows) {
-
-                if (! Schema::hasTable($tableName)) {
-
-                    $this->command?->warn(
-                        "Skipping table '{$tableName}' - table not found."
-                    );
-
-                    continue;
+            try {
+                $decoded = json_decode(File::get($file->getRealPath()), false, 512, JSON_THROW_ON_ERROR);
+                if (! is_object($decoded)) {
+                    throw new RuntimeException('The top-level JSON value must be an object.');
                 }
 
-                $modelClass = GetModelInfo::findByTable(
-                    $tableName
-                );
-
-                if (! $modelClass) {
-
-                    $this->command?->warn(
-                        "Skipping table '{$tableName}' - model not found."
-                    );
-
-                    continue;
+                foreach ($decoded as $tableName => $rows) {
+                    if (! is_object($rows) && (! is_array($rows) || array_filter($rows, fn ($row): bool => ! is_object($row)))) {
+                        throw new RuntimeException("Table '{$tableName}' must contain an object or a list of objects.");
+                    }
                 }
 
-                if (! $this->isList($rows)) {
-                    $rows = [$rows];
-                }
-
-                $this->command?->info(
-                    sprintf(
-                        "Model seeding table '%s' using %s...",
-                        $tableName,
-                        $modelClass
-                    )
-                );
-
-                $beforeTotal = $this->totalCount;
-                $beforeCreated = $this->createdCount;
-                $beforeUpdated = $this->updatedCount;
-                $beforeSkipped = $this->skippedCount;
-
-                foreach ($rows as $row) {
-
-                    $this->seedRow(
-                        $modelClass,
-                        $row
-                    );
-                }
-
-                // $this->command?->warn("Done: {$file->getFilename()}");
-                $this->command?->warn(sprintf(
-                    'Done: %s -> Rows=%d Created=%d Updated=%d Skipped=%d',
-                    $file->getFilename(),
-                    $this->totalCount - $beforeTotal,
-                    $this->createdCount - $beforeCreated,
-                    $this->updatedCount - $beforeUpdated,
-                    $this->skippedCount - $beforeSkipped,
-                ));
+                $json = json_decode(File::get($file->getRealPath()), true, 512, JSON_THROW_ON_ERROR);
+                DB::transaction(function () use ($json, $file): void {
+                    $this->seedFile($json, $file->getFilename());
+                });
+            } catch (Throwable $exception) {
+                throw new RuntimeException("JSON seed file '{$file->getFilename()}': ".$exception->getMessage(), 0, $exception);
             }
         }
 
         $this->command?->info(
             'JSON seeding completed successfully.'
         );
+    }
+
+    protected function seedFile(array $json, string $filename): void
+    {
+        foreach ($json as $tableName => $rows) {
+
+            if (! Schema::hasTable($tableName)) {
+
+                $this->command?->warn(
+                    "Skipping table '{$tableName}' - table not found."
+                );
+
+                continue;
+            }
+
+            $modelClass = GetModelInfo::findByTable(
+                $tableName
+            );
+
+            if (! $modelClass) {
+
+                $this->command?->warn(
+                    "Skipping table '{$tableName}' - model not found."
+                );
+
+                continue;
+            }
+
+            if (! $this->isList($rows)) {
+                $rows = [$rows];
+            }
+
+            $this->command?->info(
+                sprintf(
+                    "Model seeding table '%s' using %s...",
+                    $tableName,
+                    $modelClass
+                )
+            );
+
+            $beforeTotal = $this->totalCount;
+            $beforeCreated = $this->createdCount;
+            $beforeUpdated = $this->updatedCount;
+            $beforeSkipped = $this->skippedCount;
+
+            foreach ($rows as $index => $row) {
+                try {
+                    $this->seedRow($modelClass, $row);
+                } catch (Throwable $exception) {
+                    throw new RuntimeException("Table '{$tableName}', row ".($index + 1).': '.$exception->getMessage(), 0, $exception);
+                }
+            }
+
+            // $this->command?->warn("Done: {$file->getFilename()}");
+            $this->command?->warn(sprintf(
+                'Done: %s -> Rows=%d Created=%d Updated=%d Skipped=%d',
+                $filename,
+                $this->totalCount - $beforeTotal,
+                $this->createdCount - $beforeCreated,
+                $this->updatedCount - $beforeUpdated,
+                $this->skippedCount - $beforeSkipped,
+            ));
+        }
     }
 
     /**
@@ -256,10 +268,10 @@ class JsonSeedThruModel extends Seeder
 
         $relatedModel = $relation->getRelated();
 
-        foreach ($items as $item) {
+        foreach ($items as $index => $item) {
 
             if (! is_array($item)) {
-                continue;
+                throw new RuntimeException("Relation '{$relationName}', row ".($index + 1).' must be an object.');
             }
 
             [
@@ -304,13 +316,14 @@ class JsonSeedThruModel extends Seeder
                     break;
             }
 
-            $record = $this->seedRow(
-                get_class($relatedModel),
-                array_merge(
-                    $attributes,
-                    $nestedRelations
-                )
-            );
+            try {
+                $record = $this->seedRow(
+                    get_class($relatedModel),
+                    array_merge($attributes, $nestedRelations)
+                );
+            } catch (Throwable $exception) {
+                throw new RuntimeException("Relation '{$relationName}', row ".($index + 1).': '.$exception->getMessage(), 0, $exception);
+            }
 
             if ($relation instanceof BelongsToMany) {
                 $relation->syncWithoutDetaching([
@@ -357,7 +370,7 @@ class JsonSeedThruModel extends Seeder
         try {
             return $model->{$method}()
                 instanceof Relation;
-        } catch (\Throwable) {
+        } catch (Throwable) {
             return false;
         }
     }
@@ -434,33 +447,26 @@ class JsonSeedThruModel extends Seeder
                 $relationName = Str::camel($matches[1]); // e.g., "course" or "learningModule"
                 $lookupColumn = $matches[2];                                 // e.g., "code"
 
-                // Verify if the relation method exists on the model
-                if (method_exists($model, $relationName)) {
-                    try {
-                        $relation = $model->{$relationName}();
-
-                        // Extract target table, foreign key, and related primary key directly from the relationship
-                        $relatedModel = $relation->getRelated();
-                        $tableName = $relatedModel->getTable();         // e.g., "kn_courses"
-                        $ownerKey = $relatedModel->getKeyName();       // e.g., "id"
-                        $foreignKey = $relation->getForeignKeyName();    // e.g., "course_id" or "learning_module_id"
-
-                        // Query using the precise table prefix configuration
-                        $resolvedId = DB::table($tableName)
-                            ->where($lookupColumn, $value)
-                            ->value($ownerKey);
-
-                        // If a matching record is found, assign its UUID or ID
-                        if ($resolvedId !== null) {
-                            $attributes[$foreignKey] = $resolvedId;
-                        }
-                    } catch (\Throwable $e) {
-                        // Fail gracefully if method is not a valid relation type
-                    }
+                $description = "Relation '{$relationName}', lookup '{$lookupColumn}' = ".json_encode($value);
+                if (! method_exists($model, $relationName)) {
+                    throw new RuntimeException($description.': relation does not exist.');
                 }
 
-                // Always clean up the payload key so it doesn't break table injection
+                $relation = $model->{$relationName}();
+                if (! $relation instanceof BelongsTo) {
+                    throw new RuntimeException($description.': expected a belongs-to relation.');
+                }
+
+                try {
+                    $related = $relation->getRelated()->newQuery()->where($lookupColumn, $value)->sole();
+                } catch (Throwable $exception) {
+                    throw new RuntimeException($description.': lookup failed or was ambiguous.', 0, $exception);
+                }
+
+                $attributes[$relation->getForeignKeyName()] = $related->getAttribute($relation->getOwnerKeyName());
                 unset($attributes[$key]);
+            } elseif (str_contains($key, '_@') || (str_ends_with($key, '_ref') && ! Schema::hasColumn($model->getTable(), $key))) {
+                throw new RuntimeException("Unknown seed reference '{$key}' on table '{$model->getTable()}'.");
             }
         }
 
@@ -471,10 +477,6 @@ class JsonSeedThruModel extends Seeder
         array $array
     ): bool {
 
-        return array_keys($array)
-            === range(
-                0,
-                count($array) - 1
-            );
+        return array_is_list($array);
     }
 }
