@@ -29,7 +29,7 @@ class QuickMdPkg extends Command
         }
 
         $directories = File::directories($rootPath);
-
+        // dd($directories);
         foreach ($directories as $directory) {
             $folderName = basename($directory);
             $this->info('Processing: '.$folderName);
