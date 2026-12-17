@@ -435,8 +435,12 @@ class JsonSeedThruModel extends Seeder
                 );
             }
         }
+        // 2. Handle special lookup for "staff_@sid"
+        if (array_key_exists('staff_@sid', $attributes)) {
+            $attributes = $this->resolveStaffSidLookup($model, $attributes);
+        }
 
-        // 2. Handle dynamic lookups (e.g., "course_@code" or "learning_module_@code")
+        // 3. Handle dynamic lookups (e.g., "course_@code" or "learning_module_@code")
         foreach ($attributes as $key => $value) {
             // Match pattern: "{relation_name}_@__{lookup_column}"
             if (preg_match('/^([a-zA-Z0-9_]+)_@([a-zA-Z0-9_]+)$/', $key, $matches)) {
@@ -465,6 +469,46 @@ class JsonSeedThruModel extends Seeder
                 throw new RuntimeException("Unknown seed reference '{$key}' on table '{$model->getTable()}'.");
             }
         }
+
+        return $attributes;
+    }
+
+    private function resolveStaffSidLookup(
+        Model $model,
+        array $attributes
+    ): array {
+
+        $sid = $attributes['staff_@sid'];
+        unset($attributes['staff_@sid']);
+
+        $description = "Special lookup 'staff_@sid' = ".json_encode($sid);
+
+        // Check staff table first
+        $staffId = DB::table('staff')
+            ->where('staff_no', $sid)
+            ->value('id');
+
+        // Fallback to person_attributes if not found in staff
+        if ($staffId === null) {
+            $staffId = DB::table('person_attributes')
+                ->where('key', 'staff_old_number')
+                ->where('value', $sid)
+                ->value('attributable_id');
+        }
+
+        // Allow unresolved staff references to remain NULL.
+        if ($staffId === null) {
+            $attributes['staff_id'] = null;
+
+            return $attributes;
+        }
+
+        // Determine foreign key via 'staff' relation if defined, otherwise default to 'staff_id'
+        $foreignKey = method_exists($model, 'staff') && ($model->staff() instanceof BelongsTo)
+            ? $model->staff()->getForeignKeyName()
+            : 'staff_id';
+
+        $attributes[$foreignKey] = $staffId;
 
         return $attributes;
     }
